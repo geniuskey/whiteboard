@@ -1,0 +1,54 @@
+board 1mxrtbnyl2… colo=HKG clients=4 (+0 viewers) seconds=180
+waiting 65s for the board's batched usage report…
+{
+  "date": "2026-12-10T17:11:56.770Z",
+  "base": "https://whiteboard-preview.geniuskey.workers.dev",
+  "colo": "HKG",
+  "participants": 4,
+  "viewers": 0,
+  "seconds": 183,
+  "joinAllMs": 701,
+  "joinMs": {
+    "p50": 659,
+    "p95": 699,
+    "max": 699
+  },
+  "clientMessagesSent": 3332,
+  "sentPerClientPerSec": 4.55,
+  "messagesReceived": 10117,
+  "ops": 123,
+  "opDeliveryMs": {
+    "n": 369,
+    "p50": 125,
+    "p95": 135,
+    "p99": 138,
+    "max": 140
+  },
+  "draftDeliveryMs": {
+    "n": 306,
+    "p50": 83,
+    "p95": 91,
+    "max": 110
+  },
+  "ackMs": {
+    "n": 123,
+    "p50": 130,
+    "p95": 135,
+    "max": 139
+  },
+  "unexpectedCloses": 0,
+  "reconnects": 0,
+  "closeCodes": {},
+  "nacks": {},
+  "converged": true,
+  "finalSeq": 123,
+  "objects": 102,
+  "opsLogRows": 123,
+  "sqlBytes": 253952,
+  "serverUsageDelta": {
+    "msgs": 3348,
+    "estDoRequests": 186,
+    "joins": 4
+  },
+  "estDoRequestsPerParticipantHour": 916
+}

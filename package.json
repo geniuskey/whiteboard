@@ -1,0 +1,30 @@
+{
+  "name": "whiteboard",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite build --mode development && wrangler dev --env dev",
+    "build": "vite build",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.worker.json --noEmit",
+    "test": "vitest run",
+    "test:integration": "vitest run -c vitest.integration.config.ts",
+    "test:e2e": "node test/e2e/ui.mjs",
+    "smoke:prod": "node test/e2e/prod-smoke.mjs",
+    "load": "node test/load/load.mjs",
+    "deploy:preview": "vite build --mode preview && wrangler deploy --env preview",
+    "deploy": "vite build && wrangler deploy"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261208.1",
+    "@types/node": "^26.6.11",
+    "playwright": "^1.65.2",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.2",
+    "vitest": "^5.1.2",
+    "wrangler": "^4.172.1"
+  },
+  "dependencies": {
+    "lucide": "^1.89.0"
+  }
+}

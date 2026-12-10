@@ -1,0 +1,127 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  // ---------------------------------------------------------------------------
+  // Production: whiteboard.euiyun.com
+  // Preview:    `--env preview` → whiteboard-preview.<subdomain>.workers.dev
+  // Local:      `--env dev`     → wrangler dev (local storage under .wrangler/)
+  // Each environment is a separate Worker with its own Durable Object storage.
+  // ---------------------------------------------------------------------------
+  "name": "whiteboard",
+  "main": "src/worker/index.ts",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [{ "pattern": "whiteboard.euiyun.com", "custom_domain": true }],
+  "assets": {
+    "directory": "./dist",
+    "binding": "ASSETS",
+    "html_handling": "auto-trailing-slash",
+    "not_found_handling": "404-page",
+    // Only the share API and WebSocket paths run the Worker. Everything else
+    // (app shell, JS/CSS, personal boards) is a static asset: no Worker request.
+    "run_worker_first": ["/api/*", "/ws/*"]
+  },
+  "durable_objects": {
+    "bindings": [
+      { "name": "BOARD", "class_name": "BoardDO" },
+      { "name": "BUDGET", "class_name": "BudgetDO" }
+    ]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["BoardDO", "BudgetDO"] }],
+  // Per-IP limits are generous on purpose: a school or office shares one IP.
+  // Turnstile (creation) and the app's monthly budget are the main guards.
+  "ratelimits": [
+    { "name": "CREATE_RL", "namespace_id": "72401", "simple": { "limit": 30, "period": 60 } },
+    { "name": "CONNECT_RL", "namespace_id": "72402", "simple": { "limit": 300, "period": 60 } }
+  ],
+  "vars": {
+    "ENVIRONMENT": "production",
+    "COLLAB_MODE": "on",
+    "SHARE_TTL_SECONDS": "604800",
+    "BUDGET_MONTHLY_DO_REQUESTS": "300000",
+    "BILLING_CYCLE_DAY": "1",
+    "MAX_CONNECTIONS_PER_BOARD": "40",
+    "BOARD_MAX_BYTES": "2000000",
+    "BOARD_PERIOD_MSG_CAP": "200000",
+    "MSG_RATE_PER_SEC": "25",
+    "MSG_BURST": "60"
+  },
+  // Custom logs only. Invocation logs are off so request headers (which carry
+  // link keys in the WebSocket subprotocol) are not recorded.
+  "observability": { "enabled": true, "logs": { "invocation_logs": false } },
+
+  "env": {
+    "preview": {
+      "name": "whiteboard-preview",
+      "workers_dev": true,
+      "preview_urls": false,
+      "routes": [],
+      "assets": {
+        "directory": "./dist",
+        "binding": "ASSETS",
+        "html_handling": "auto-trailing-slash",
+        "not_found_handling": "404-page",
+        "run_worker_first": ["/api/*", "/ws/*"]
+      },
+      "durable_objects": {
+        "bindings": [
+          { "name": "BOARD", "class_name": "BoardDO" },
+          { "name": "BUDGET", "class_name": "BudgetDO" }
+        ]
+      },
+      "migrations": [{ "tag": "v1", "new_sqlite_classes": ["BoardDO", "BudgetDO"] }],
+      "ratelimits": [
+        { "name": "CREATE_RL", "namespace_id": "72411", "simple": { "limit": 30, "period": 60 } },
+        { "name": "CONNECT_RL", "namespace_id": "72412", "simple": { "limit": 300, "period": 60 } }
+      ],
+      "vars": {
+        "ENVIRONMENT": "preview",
+        "COLLAB_MODE": "on",
+        "SHARE_TTL_SECONDS": "604800",
+        "BUDGET_MONTHLY_DO_REQUESTS": "30000",
+        "BILLING_CYCLE_DAY": "1",
+        "MAX_CONNECTIONS_PER_BOARD": "40",
+        "BOARD_MAX_BYTES": "2000000",
+        "BOARD_PERIOD_MSG_CAP": "200000",
+        "MSG_RATE_PER_SEC": "25",
+        "MSG_BURST": "60"
+      },
+      "observability": { "enabled": true, "logs": { "invocation_logs": false } }
+    },
+    "dev": {
+      "name": "whiteboard-dev",
+      "routes": [],
+      "assets": {
+        "directory": "./dist",
+        "binding": "ASSETS",
+        "html_handling": "auto-trailing-slash",
+        "not_found_handling": "404-page",
+        "run_worker_first": ["/api/*", "/ws/*"]
+      },
+      "durable_objects": {
+        "bindings": [
+          { "name": "BOARD", "class_name": "BoardDO" },
+          { "name": "BUDGET", "class_name": "BudgetDO" }
+        ]
+      },
+      "migrations": [{ "tag": "v1", "new_sqlite_classes": ["BoardDO", "BudgetDO"] }],
+      "ratelimits": [
+        { "name": "CREATE_RL", "namespace_id": "72421", "simple": { "limit": 60, "period": 60 } },
+        { "name": "CONNECT_RL", "namespace_id": "72422", "simple": { "limit": 600, "period": 60 } }
+      ],
+      "vars": {
+        "ENVIRONMENT": "dev",
+        "COLLAB_MODE": "on",
+        "SHARE_TTL_SECONDS": "604800",
+        "BUDGET_MONTHLY_DO_REQUESTS": "300000",
+        "BILLING_CYCLE_DAY": "1",
+        "MAX_CONNECTIONS_PER_BOARD": "40",
+        "BOARD_MAX_BYTES": "2000000",
+        "BOARD_PERIOD_MSG_CAP": "200000",
+        "MSG_RATE_PER_SEC": "25",
+        "MSG_BURST": "60",
+        "ALLOWED_ORIGINS": "http://localhost:5173"
+      }
+    }
+  }
+}
