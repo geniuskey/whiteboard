@@ -36,6 +36,8 @@ const OPS_KEEP = 1000; // ops kept for catch-up
 const OPS_LOG_MAX_BYTES = 1_500_000;
 const FLUSH_INTERVAL_MS = 60_000;
 const EDIT_GRACE_MS = 15_000;
+/** Extending writes storage: at most once a second per board. */
+const EXTEND_MIN_STEP_MS = 1000;
 const PING_INTERVAL_S = 40;
 const PEER_COLORS = ["#e03131", "#1971c2", "#2f9e44", "#f08c00", "#9c36b5", "#0c8599", "#e8590c", "#5c940d", "#c2255c", "#3b5bdb"];
 
@@ -238,7 +240,8 @@ export class BoardDO extends DurableObject<Env> {
       server.close(code, reason);
       return new Response(null, { status: 101, webSocket: client, headers });
     };
-    if (!meta) return reject(CLOSE.notFound, "not_found");
+    // The Worker checked the link key, so this board was created: no data means it expired and was wiped.
+    if (!meta) return reject(CLOSE.expired, "expired");
     if (this.expired()) {
       await this.ensureAlarm(Date.now());
       return reject(CLOSE.expired, "expired");
@@ -341,6 +344,8 @@ export class BoardDO extends DurableObject<Env> {
       att.name = sanitizeName(msg.name);
       ws.serializeAttachment(att);
       this.broadcast({ t: "peers", peers: this.peers() });
+    } else if (msg.t === "extend") {
+      this.onExtend(ws, att, now);
     } else if (msg.t === "draftEnd") {
       if (isId(msg.id)) this.broadcast({ t: "draftEnd", cid: att.cid, id: msg.id }, ws);
     }
@@ -496,6 +501,28 @@ export class BoardDO extends DurableObject<Env> {
 
     this.send(ws, { t: "ack", opId: op.opId, seq });
     this.broadcast({ t: "op", seq, by: att.cid!, op }, ws);
+  }
+
+  /** Move the expiry to now + TTL and tell everyone. The alarm re-arms itself for the new time when it fires. */
+  private onExtend(ws: WebSocket, att: Attachment, now: number) {
+    if (att.role !== "edit") {
+      this.send(ws, { t: "err", code: "forbidden" });
+      return;
+    }
+    const meta = this.loadMeta()!;
+    const next = now + settings(this.env).ttlMs;
+    if (next - meta.expiresAt >= EXTEND_MIN_STEP_MS) {
+      meta.expiresAt = next;
+      this.putMeta("board", meta);
+      this.meta = meta;
+      att.expiresAt = next; // the caller serializes this socket's attachment after us
+      for (const s of this.ctx.getWebSockets()) {
+        if (s === ws) continue;
+        const a = s.deserializeAttachment() as Attachment | null;
+        if (a) s.serializeAttachment({ ...a, expiresAt: next });
+      }
+    }
+    this.broadcast({ t: "expiry", expiresAt: meta.expiresAt, by: att.cid! });
   }
 
   // ---------- limits & level ----------

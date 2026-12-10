@@ -166,6 +166,31 @@ textarea {
   color: #8a4b00;
   overflow: hidden;
   text-overflow: ellipsis;
+  border: 0;
+  cursor: pointer;
+  font: inherit;
+  font-size: 12px;
+}
+.expiry-chip:hover,
+.expiry-chip[aria-expanded="true"] {
+  background: #ffe8cc;
+}
+.expiry-chip[data-soon="true"] {
+  background: #ffe3e3;
+  color: #c92a2a;
+}
+.expiry-pop {
+  display: grid;
+  gap: 6px;
+  padding: 2px 10px 8px;
+  max-width: 300px;
+  line-height: 1.45;
+}
+.expiry-pop .btn {
+  margin-top: 6px;
+}
+.expiry-pop p {
+  margin: 0;
 }
 .topbar-right {
   background: var(--panel);
@@ -758,6 +783,7 @@ textarea {
   line-height: 1.2;
   letter-spacing: -0.03em;
   word-break: keep-all;
+  text-wrap: balance;
 }
 .lead {
   margin: 0;
@@ -864,6 +890,30 @@ textarea {
 }
 .legacy p {
   margin: 6px 0 12px;
+}
+.faq {
+  max-width: 1040px;
+  margin: 0 auto;
+  padding: 8px 20px max(48px, env(safe-area-inset-bottom));
+}
+.faq h2 {
+  font-size: 20px;
+  margin: 0 0 12px;
+}
+.faq-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 4px 32px;
+}
+.faq h3 {
+  font-size: 15px;
+  margin: 14px 0 4px;
+}
+.faq p {
+  margin: 0;
+  color: #444;
+  line-height: 1.65;
+  word-break: keep-all;
 }
 
 /* ---------------- participants & invite ---------------- */

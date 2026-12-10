@@ -39,6 +39,8 @@ export interface SyncEvents {
   draft?(cid: string, id: string, color: string, width: number, pts: number[], reset?: boolean): void;
   draftEnd?(id: string): void;
   rejected?(code: string): void;
+  /** Someone (maybe this tab) extended the board. */
+  extended?(expiresAt: number, byCid: string): void;
 }
 
 const HEARTBEAT_MS = 40_000;
@@ -78,6 +80,7 @@ export class SyncClient {
     private cid: string,
     private name: () => string,
     private ev: SyncEvents,
+    /** Known expiry, or Infinity until the server says (boards can be extended past the time in their id). */
     expiresAt: number,
   ) {
     this.info = {
@@ -339,6 +342,10 @@ export class SyncClient {
         this.emit({ level: msg.level, editable: msg.editable, reason: msg.reason ?? "" });
         if (msg.editable) this.flush();
         return;
+      case "expiry":
+        this.emit({ expiresAt: msg.expiresAt });
+        this.ev.extended?.(msg.expiresAt, msg.by);
+        return;
       case "err":
         this.ev.rejected?.(msg.code);
         return;
@@ -385,6 +392,10 @@ export class SyncClient {
   }
   rename(name: string) {
     if (this.synced) this.send({ t: "name", name });
+  }
+  /** Ask the server to move the expiry to now + 7 days. False when not connected. */
+  extend(): boolean {
+    return this.synced && this.send({ t: "extend" });
   }
   /** Ops that can no longer be delivered (shown as "unsaved" when the session ends). */
   get unsaved() {

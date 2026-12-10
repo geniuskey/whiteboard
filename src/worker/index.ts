@@ -166,15 +166,14 @@ async function createBoard(req: Request, env: Env): Promise<Response> {
 async function readBoard(req: Request, env: Env, boardId: string): Promise<Response> {
   const ip = clientIp(req);
   if (await limited(env.CONNECT_RL, `conn:${ip}`)) return err(429, "rate");
-  const exp = boardExpiry(boardId);
-  if (exp === null) return err(404, "not_found");
-  if (Date.now() >= exp) return err(410, "expired");
+  if (boardExpiry(boardId) === null) return err(404, "not_found");
   const key = (req.headers.get("Authorization") ?? "").replace(/^Bearer\s+/i, "");
   if (!KEY_RE.test(key) || !(await roleForKey(env.LINK_SECRET, boardId, key))) return err(403, "forbidden");
   const admit = await budget(env).admit("read");
   if (!admit.ok) return err(503, "limit", "공동 편집이 일시 중지되었습니다.");
   const snap = await env.BOARD.get(env.BOARD.idFromName(boardId)).snapshot();
-  if (!snap.ok) return err(snap.error === "expired" ? 410 : 404, snap.error);
+  // A valid key proves the board was created, so "no data" means it expired and was wiped.
+  if (!snap.ok) return err(410, "expired");
   return json(snap);
 }
 
@@ -186,15 +185,13 @@ async function readBoard(req: Request, env: Env, boardId: string): Promise<Respo
 async function boardInfo(req: Request, env: Env, boardId: string): Promise<Response> {
   const ip = clientIp(req);
   if (await limited(env.CONNECT_RL, `conn:${ip}`)) return err(429, "rate");
-  const exp = boardExpiry(boardId);
-  if (exp === null) return err(404, "not_found");
-  if (Date.now() >= exp) return err(410, "expired");
+  if (boardExpiry(boardId) === null) return err(404, "not_found");
   const key = (req.headers.get("Authorization") ?? "").replace(/^Bearer\s+/i, "");
   const role = KEY_RE.test(key) ? await roleForKey(env.LINK_SECRET, boardId, key) : null;
   if (!role) return err(403, "forbidden");
   if ((await currentLevel(env)) >= 4) return err(503, "limit", "공동 편집이 일시 중지되었습니다.");
   const r = await env.BOARD.get(env.BOARD.idFromName(boardId)).info();
-  if (!r.ok) return err(r.error === "expired" ? 410 : 404, r.error);
+  if (!r.ok) return err(410, "expired"); // valid key + no data = expired and wiped
   const res: BoardInfoResponse = { title: r.title, role, createdAt: r.createdAt, expiresAt: r.expiresAt, online: r.online };
   return json(res);
 }
@@ -208,9 +205,8 @@ async function connect(req: Request, env: Env, boardId: string): Promise<Respons
   const ip = clientIp(req);
   if (await limited(env.CONNECT_RL, `conn:${ip}`)) return wsReject(CLOSE.busy, "rate");
 
-  const exp = boardExpiry(boardId);
-  if (exp === null) return wsReject(CLOSE.notFound, "not_found");
-  if (Date.now() >= exp) return wsReject(CLOSE.expired, "expired");
+  // Expiry is checked by the board object: boards can be extended past the time in their id.
+  if (boardExpiry(boardId) === null) return wsReject(CLOSE.notFound, "not_found");
 
   const key = protocols.find((p) => p.startsWith(KEY_PROTOCOL_PREFIX))?.slice(KEY_PROTOCOL_PREFIX.length) ?? "";
   if (!KEY_RE.test(key)) return wsReject(CLOSE.forbidden, "forbidden");

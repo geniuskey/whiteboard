@@ -6,9 +6,9 @@ import { exportJson, pickJson } from "./files";
 import { idb } from "./idb";
 import { cleanNickname, forgetBoard, loadRecent, markCreated, markJoined, rememberBoard, saveNickname, savedNickname, type RecentBoard } from "./recent";
 import { TURNSTILE_SITE_KEY, loadTurnstile } from "./turnstile";
-import { formatRemaining, h, icon, mount, toast } from "./ui";
+import { formatRemaining, h, icon, toast } from "./ui";
 
-export const EXPIRY_NOTICE = "보드는 만든 뒤 7일 동안 열 수 있고, 그 뒤 서버에서 자동으로 정리됩니다.";
+export const EXPIRY_NOTICE = "보드는 7일 뒤 만료되고 서버에서 자동으로 정리됩니다. 보드 안에서 언제든 '7일 연장'을 누르면 그때부터 다시 7일로 늘어납니다.";
 
 /** Drawing kept in this browser by the earlier "personal board" version of the app. */
 const LEGACY_PERSONAL_KEY = "board:personal";
@@ -54,30 +54,9 @@ export function bootHome() {
   const recent = h("section", { class: "card recent", "aria-labelledby": "recent-h", hidden: true }, h("h2", { id: "recent-h" }, "최근 보드"), recentList);
   const legacy = h("section", { class: "card legacy", hidden: true });
 
-  const root = h(
-    "div",
-    { class: "home" },
-    h("header", { class: "home-top" }, h("a", { class: "brand", href: "/" }, "화이트보드")),
-    h(
-      "main",
-      { class: "home-main" },
-      h(
-        "section",
-        { class: "hero" },
-        h("h1", {}, "조별 과제, 한 보드에서 함께"),
-        h("p", { class: "lead" }, "보드를 만들고 링크를 조원들에게 보내세요. 링크를 받은 사람만 닉네임을 정하고 들어와 실시간으로 함께 그리고 씁니다. 회원가입은 필요 없습니다."),
-        h(
-          "ol",
-          { class: "steps" },
-          h("li", {}, h("strong", {}, "보드 만들기"), h("span", {}, "보드 이름과 내 닉네임만 정하면 끝")),
-          h("li", {}, h("strong", {}, "링크 보내기"), h("span", {}, "단톡방에 초대 링크를 붙여 넣기")),
-          h("li", {}, h("strong", {}, "함께 편집"), h("span", {}, "누가 어디를 그리는지 실시간으로 보기")),
-        ),
-      ),
-      h("div", { class: "home-col" }, form, recent, legacy),
-    ),
-  );
-  mount(root);
+  // The intro and FAQ are static HTML in index.html (for crawlers and link previews).
+  const col = document.getElementById("home-col")!;
+  col.replaceChildren(form, recent, legacy);
   if (!nickIn.value) nickIn.focus();
   else titleIn.focus();
 
@@ -184,7 +163,8 @@ async function renderRecent(section: HTMLElement, list: HTMLElement) {
   section.hidden = boards.length === 0;
   list.replaceChildren(
     ...boards.map((b) => {
-      const meta = [b.mine ? "내가 만든 보드" : "참여한 보드", b.role === "view" ? "보기 전용" : null, `만료까지 ${formatRemaining(b.expiresAt - Date.now()).replace(/ 남음$/, "")}`]
+      const left = b.expiresAt - Date.now();
+      const meta = [b.mine ? "내가 만든 보드" : "참여한 보드", b.role === "view" ? "보기 전용" : null, left > 0 ? `만료까지 ${formatRemaining(left).replace(/ 남음$/, "")}` : "만료되었을 수 있음 (누군가 연장했다면 열립니다)"]
         .filter(Boolean)
         .join(" · ");
       const rm = h("button", { class: "icon-btn", type: "button", title: "목록에서 지우기", "aria-label": `${b.title || UNTITLED} 목록에서 지우기` }, icon(Trash2, 16));

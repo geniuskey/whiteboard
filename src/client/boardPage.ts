@@ -1,10 +1,10 @@
 // A shared board: nickname screen → realtime board.
 import {
-  Clock, Copy, Download, Ellipsis, Eye, FileJson, House, ImageDown, LogIn, Plus, RefreshCw, Share, UserPen, UserPlus, Users,
+  CalendarPlus, Clock, Copy, Download, Ellipsis, Eye, FileJson, House, ImageDown, LogIn, Plus, RefreshCw, Share, UserPen, UserPlus, Users,
 } from "lucide";
 import type { BoardObject } from "../shared/doc";
 import {
-  MSG_LIMITS, UNTITLED, boardExpiry, parseShareHash, shareUrl, type BoardInfoResponse, type Peer, type Role,
+  MSG_LIMITS, UNTITLED, parseShareHash, shareUrl, type BoardInfoResponse, type Peer, type Role,
 } from "../shared/protocol";
 import { Editor } from "./editor";
 import { exportJson, exportPng } from "./files";
@@ -17,7 +17,8 @@ import { copyText, dialog, formatLocal, formatRemaining, formatShort, h, icon, m
 
 type Link = { boardId: string; key: string };
 
-const EXPIRED_TEXT = "이 보드는 만료되었습니다. 보드는 만든 뒤 7일 동안 열 수 있고, 그 뒤 서버에서 자동으로 정리됩니다.";
+const EXPIRED_TEXT = "이 보드는 만료되었습니다. 만료된 보드는 서버에서 자동으로 정리됩니다.";
+const DAY = 86_400_000;
 
 export function bootBoard() {
   const link = parseShareHash(location.hash);
@@ -26,10 +27,7 @@ export function bootBoard() {
     return;
   }
   window.addEventListener("hashchange", () => location.reload());
-  if (Date.now() >= boardExpiry(link.boardId)!) {
-    fullScreenMessage("만료된 보드", EXPIRED_TEXT);
-    return;
-  }
+  // No expiry check from the id here: boards can be extended past it. The server decides.
   // This tab already joined (e.g. a reload, or the creator right after making the board).
   const name = joinedName(link.boardId);
   if (name) openBoard(link, name);
@@ -54,10 +52,9 @@ function setDocTitle(title: string) {
 // nickname screen
 
 function showJoin(link: Link) {
-  const expiresAt = boardExpiry(link.boardId)!;
   const eyebrow = h("p", { class: "eyebrow" }, "화이트보드에 초대받았습니다");
   const titleEl = h("h1", { class: "join-title" }, "보드 정보를 불러오는 중…");
-  const metaEl = h("p", { class: "muted" }, `만료 ${formatShort(expiresAt)}`);
+  const metaEl = h("p", { class: "muted" }, "\u00a0");
   const roleNote = h("p", { class: "notice", hidden: true }, icon(Eye, 16), h("span", {}, "보기 전용 링크입니다. 보드를 볼 수만 있고 그리거나 쓸 수는 없습니다."));
   const nickIn = h("input", {
     id: "join-nickname", type: "text", maxlength: MSG_LIMITS.maxNameLen, autocomplete: "nickname", required: true,
@@ -114,7 +111,7 @@ function showJoin(link: Link) {
     }
     saveNickname(name);
     markJoined(link.boardId, name);
-    openBoard(link, name, info?.title);
+    openBoard(link, name, info?.title, info?.expiresAt);
   });
 }
 
@@ -132,8 +129,9 @@ function exportItems(getObjects: () => Iterable<BoardObject>) {
   ];
 }
 
-function openBoard(link: Link, startName: string, knownTitle?: string) {
-  const expiresAt = boardExpiry(link.boardId)!;
+function openBoard(link: Link, startName: string, knownTitle?: string, knownExpiry?: number) {
+  /** NaN until the server says (a reload skips the nickname screen's lookup). */
+  let expiresAt = knownExpiry ?? NaN;
   let myName = startName;
   let title = knownTitle ?? "";
   const showInvite = takeCreated(link.boardId);
@@ -162,7 +160,7 @@ function openBoard(link: Link, startName: string, knownTitle?: string) {
   ];
 
   const titleEl = h("span", { class: "board-title" });
-  const expiryEl = h("span", { class: "expiry-chip", title: "" });
+  const expiryEl = h("button", { class: "expiry-chip", type: "button", hidden: true });
   const roleEl = h("span", { class: "badge", hidden: true });
   shell.title.replaceChildren(titleEl, roleEl, expiryEl);
   const updateTitle = (t: string) => {
@@ -172,12 +170,28 @@ function openBoard(link: Link, startName: string, knownTitle?: string) {
     setDocTitle(t);
   };
   updateTitle(title);
+  let cutoffTimer = 0;
   const updateExpiry = (at: number) => {
+    if (!Number.isFinite(at)) return;
+    const changed = at !== expiresAt || expiryEl.hidden;
+    expiresAt = at;
+    expiryEl.hidden = false;
+    expiryEl.dataset.soon = String(at - Date.now() < DAY);
     expiryEl.replaceChildren(icon(Clock, 14), h("span", { class: "long" }, `만료 ${formatShort(at)}`), h("span", { class: "short" }, dday(at)));
-    expiryEl.setAttribute("aria-label", `만료 ${formatLocal(at)}`);
-    expiryEl.title = `${EXPIRY_NOTICE}\n${formatRemaining(at - Date.now())}`;
+    expiryEl.setAttribute("aria-label", `만료 ${formatLocal(at)}, 연장하기`);
+    expiryEl.title = `${formatRemaining(at - Date.now())} · 눌러서 연장`;
+    if (changed) {
+      // exact client-side cut-off at the (possibly extended) expiry time
+      clearTimeout(cutoffTimer);
+      const until = at - Date.now();
+      if (until < 2 ** 31 - 1) cutoffTimer = window.setTimeout(() => render({ ...(info ?? sync.info), state: "expired", editable: false }), Math.max(0, until) + 50);
+    }
   };
-  updateExpiry(expiresAt);
+  const canExtend = () => info?.state === "online" && info.role === "edit";
+  const extend = () => {
+    if (!canExtend()) return toast(info?.role === "view" ? "보기 전용 링크로는 연장할 수 없습니다." : "서버에 연결된 뒤 다시 시도하세요.", "error");
+    if (!sync.extend()) toast("서버에 연결된 뒤 다시 시도하세요.", "error");
+  };
 
   let info: SyncInfo | null = null;
   let wasEditable = false;
@@ -192,6 +206,7 @@ function openBoard(link: Link, startName: string, knownTitle?: string) {
     roleEl.hidden = i.role !== "view";
     roleEl.replaceChildren(icon(Eye, 14), h("span", {}, "보기 전용"));
     updateExpiry(i.expiresAt);
+    const soon = i.state === "online" && i.role === "edit" && expiresAt - Date.now() < DAY;
     const editable = i.state === "online" && i.editable;
     if (editable !== wasEditable) {
       editor.setReadOnly(!editable);
@@ -254,6 +269,8 @@ function openBoard(link: Link, startName: string, knownTitle?: string) {
       showBanner(shell.banner, "warn", `${why}${notSaved || " 지금까지의 변경은 모두 저장되었습니다."} 보기·내보내기는 계속 가능합니다.`, ...exportBoth);
     } else if (i.state === "reconnecting" && unsaved) {
       showBanner(shell.banner, "warn", `연결이 끊겼습니다. 저장되지 않은 변경 ${unsaved}개는 연결이 복구되면 자동으로 다시 보냅니다.`, exportBoth[1]!);
+    } else if (soon) {
+      showBanner(shell.banner, "info", `이 보드는 ${formatRemaining(expiresAt - Date.now()).replace(/ 남음$/, "")} 뒤 만료됩니다. 계속 쓰려면 연장하세요.`, btn("7일 연장", CalendarPlus, extend));
     } else {
       hideBanner(shell.banner);
     }
@@ -268,6 +285,32 @@ function openBoard(link: Link, startName: string, knownTitle?: string) {
     shell.peers.setAttribute("aria-label", `참가자 ${all.length}명 보기`);
     refresh();
   };
+
+  popover(
+    expiryEl,
+    "dialog",
+    (close) => {
+      const extendB = h("button", { class: "btn btn-primary", type: "button" }, icon(CalendarPlus, 16), h("span", {}, "7일 연장하기"));
+      extendB.addEventListener("click", () => {
+        close();
+        extend();
+      });
+      return [
+        h("div", { class: "pop-head" }, "만료"),
+        h(
+          "div",
+          { class: "expiry-pop" },
+          h("strong", {}, formatLocal(expiresAt)),
+          h("span", { class: "muted" }, formatRemaining(expiresAt - Date.now())),
+          ...(canExtend()
+            ? [extendB, h("p", { class: "muted small" }, `누르면 지금부터 7일 뒤(${formatShort(Date.now() + 7 * DAY)})로 바뀌고 모든 참가자에게 적용됩니다.`)]
+            : [h("p", { class: "muted small" }, info?.role === "view" ? "보기 전용 링크로는 연장할 수 없습니다." : "서버에 연결되면 연장할 수 있습니다.")]),
+          h("p", { class: "muted small" }, "만료된 보드는 서버에서 자동으로 정리됩니다."),
+        ),
+      ];
+    },
+    "만료와 연장",
+  );
 
   popover(
     shell.peers,
@@ -314,6 +357,11 @@ function openBoard(link: Link, startName: string, knownTitle?: string) {
     cursor: (c, x, y) => editor.remoteCursor(c, x, y),
     draft: (c, id, color, width, pts, reset) => editor.remoteDraft(c, id, color, width, pts, reset),
     draftEnd: (id) => editor.remoteDraftEnd(id),
+    extended: (at, by) => {
+      void rememberBoard({ boardId: link.boardId, key: link.key, role: info?.role ?? "edit", title, expiresAt: at });
+      const who = by === cid ? null : (info?.peers.find((p) => p.cid === by)?.name ?? "다른 참가자");
+      toast(`${who ? `${who}님이 ` : ""}만료를 ${formatShort(at)}(으)로 연장했습니다.`, "ok", 5000);
+    },
     rejected: (code) => {
       const m: Record<string, string> = {
         forbidden: "보기 전용 링크에서는 편집할 수 없습니다.",
@@ -322,7 +370,7 @@ function openBoard(link: Link, startName: string, knownTitle?: string) {
       };
       if (m[code]) toast(m[code]!, "error");
     },
-  }, expiresAt);
+  }, Number.isFinite(expiresAt) ? expiresAt : Infinity);
 
   async function loadSnapshot() {
     snapshotMode = true;
@@ -339,16 +387,16 @@ function openBoard(link: Link, startName: string, knownTitle?: string) {
     }
   }
 
-  // exact client-side cut-off at the expiry time
-  const untilExpiry = expiresAt - Date.now();
-  if (untilExpiry < 2 ** 31 - 1) setTimeout(() => render({ ...(info ?? sync.info), state: "expired", editable: false }), untilExpiry + 50);
+  updateExpiry(expiresAt);
   setInterval(() => info && info.state === "reconnecting" && render(info), 1000);
+  // keep the time-left label and the "expires soon" banner current
+  setInterval(() => info && info.state === "online" && render(info), 60_000);
 
   window.addEventListener("beforeunload", (e) => {
     if (store.pending.length) e.preventDefault();
   });
 
-  const inviteB = btn("초대", UserPlus, () => openInvite(link, title, info?.role ?? null, info?.viewKey ?? null, info?.expiresAt ?? expiresAt), "btn btn-primary");
+  const inviteB = btn("초대", UserPlus, () => openInvite(link, title, info?.role ?? null, info?.viewKey ?? null, expiresAt), "btn btn-primary");
   const exportB = h("button", { class: "icon-btn", type: "button", title: "내보내기", "aria-label": "내보내기" }, icon(Download, 20));
   const moreB = h("button", { class: "icon-btn", type: "button", title: "더 보기", "aria-label": "더 보기" }, icon(Ellipsis, 20));
   menu(exportB, exportItems(() => store.view.values()));
@@ -364,6 +412,7 @@ function openBoard(link: Link, startName: string, knownTitle?: string) {
           sync.rename(n);
         }),
     },
+    { label: "만료 7일 연장", icon: CalendarPlus, run: extend },
     { label: "홈으로", icon: House, run: () => (location.href = "/") },
   ]);
   shell.actions.replaceChildren(inviteB, exportB, moreB);
@@ -449,7 +498,7 @@ function openInvite(link: Link, title: string, role: Role | null, viewKey: strin
     body.append(canEdit ? h("details", { class: "more-links" }, h("summary", {}, "보기만 할 사람에게 줄 링크"), row) : row);
   }
   body.append(
-    h("p", { class: "expiry" }, icon(Clock, 16), h("span", {}, `만료: ${formatLocal(expiresAt)} (${formatRemaining(expiresAt - Date.now())})`)),
+    ...(Number.isFinite(expiresAt) ? [h("p", { class: "expiry" }, icon(Clock, 16), h("span", {}, `만료: ${formatLocal(expiresAt)} (${formatRemaining(expiresAt - Date.now())})`))] : []),
     h("p", { class: "muted small" }, `${EXPIRY_NOTICE} 링크를 가진 사람은 누구나 들어올 수 있으니 조원에게만 보내세요.`),
   );
   d.showModal();

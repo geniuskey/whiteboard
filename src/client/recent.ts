@@ -19,7 +19,13 @@ const RECENT_KEY = "recent";
 const LEGACY_SHARES_KEY = "shares";
 const MAX_RECENT = 50;
 
-/** Recent boards that have not expired, most recently opened first. */
+/**
+ * Another member may have extended a board after this browser last saw it, so an
+ * entry stays listed (marked "may have expired") for a while after its known expiry.
+ */
+export const STALE_KEEP_MS = 30 * 86_400_000;
+
+/** Recent boards, most recently opened first. */
 export async function loadRecent(): Promise<RecentBoard[]> {
   let list = (await idb.get<RecentBoard[]>(RECENT_KEY)) ?? [];
   // Shares created by the earlier "personal board → share" version.
@@ -34,14 +40,14 @@ export async function loadRecent(): Promise<RecentBoard[]> {
     await idb.del(LEGACY_SHARES_KEY);
   }
   const now = Date.now();
-  list = list.filter((r) => r.expiresAt > now);
+  list = list.filter((r) => r.expiresAt + STALE_KEEP_MS > now);
   return list.sort((a, b) => b.lastOpenedAt - a.lastOpenedAt);
 }
 
 export async function rememberBoard(rec: Omit<RecentBoard, "lastOpenedAt">): Promise<void> {
   try {
     const now = Date.now();
-    const list = ((await idb.get<RecentBoard[]>(RECENT_KEY)) ?? []).filter((r) => r.expiresAt > now);
+    const list = ((await idb.get<RecentBoard[]>(RECENT_KEY)) ?? []).filter((r) => r.expiresAt + STALE_KEEP_MS > now);
     const prev = list.find((r) => r.boardId === rec.boardId);
     const next: RecentBoard = { ...prev, ...rec, lastOpenedAt: now, mine: rec.mine || prev?.mine };
     // Opening the view link later must not lose the edit link this browser already has.

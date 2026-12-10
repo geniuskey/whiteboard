@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { randomId } from "../../src/shared/doc";
-import { CLOSE } from "../../src/shared/protocol";
+import { CLOSE, type ServerMsg } from "../../src/shared/protocol";
 import { admin, BASE, canonical, createBoard, origin, rect, sleep, TestClient } from "./helpers";
 
 const clients: TestClient[] = [];
@@ -67,6 +67,42 @@ describe("share creation", () => {
     await c.ready();
     expect(c.welcome!.you.name).toBe("김 민준<b>" + "가".repeat(17));
     c.close();
+  });
+
+  it("extend: editors move the expiry to now + 7 days for everyone; viewers cannot", async () => {
+    const b = (await createBoard(null)).body;
+    const e = track(await new TestClient(b.boardId, b.editKey).open());
+    const v = track(await new TestClient(b.boardId, b.viewKey).open());
+    await Promise.all([e.ready(), v.ready()]);
+    const expiryMsgs = (c: TestClient) => c.inbox.filter((m) => m.t === "expiry") as Extract<ServerMsg, { t: "expiry" }>[];
+
+    v.send({ t: "extend" });
+    await v.waitFor(() => v.inbox.find((m) => m.t === "err" && m.code === "forbidden"), 5000, "forbidden");
+    expect(expiryMsgs(e)).toHaveLength(0);
+
+    await sleep(1500);
+    const t0 = Date.now();
+    e.send({ t: "extend" });
+    const got = await v.waitFor(() => expiryMsgs(v)[0], 5000, "expiry to viewer");
+    await e.waitFor(() => expiryMsgs(e)[0], 5000, "expiry to sender");
+    expect(got.by).toBe(e.cid);
+    expect(got.expiresAt).toBeGreaterThan(b.expiresAt);
+    expect(got.expiresAt).toBeGreaterThanOrEqual(t0 + 7 * 24 * 3600 * 1000);
+    expect(got.expiresAt).toBeLessThan(Date.now() + 7 * 24 * 3600 * 1000 + 1000);
+
+    // stored: info, snapshot and a new connection all see it
+    const info = (await (await fetch(`${BASE}/api/boards/${b.boardId}/info`, { headers: { Authorization: `Bearer ${b.viewKey}` } })).json()) as any;
+    expect(info.expiresAt).toBe(got.expiresAt);
+    const n = track(await new TestClient(b.boardId, b.viewKey).open());
+    await n.ready();
+    expect(n.welcome!.expiresAt).toBe(got.expiresAt);
+    expect((await admin(`boards/${b.boardId}`)).expiresAt).toBe(got.expiresAt);
+
+    // a second press within a second changes nothing but still answers
+    e.send({ t: "extend" });
+    await e.waitFor(() => expiryMsgs(e).length === 2, 5000, "second answer");
+    expect(expiryMsgs(e)[1]!.expiresAt).toBe(got.expiresAt);
+    for (const c of [e, v, n]) c.close();
   });
 
   it("rejects cross-origin creation and invalid documents", async () => {

@@ -40,4 +40,33 @@ describe("expiry (shortened TTL)", () => {
     expect(after).toMatchObject({ exists: false, objects: 0, ops: 0, alarm: null });
     for (const c of [c2, c3]) expect(c.closeInfo?.code).toBe(CLOSE.expired);
   }, 60_000);
+
+  it("an extended board stays open past the expiry in its id, then expires at the new time", async () => {
+    const ttl = Number(process.env.SHORT_TTL ?? 25) * 1000;
+    const { body: b } = await createBoard([rect("ext00001")], BASE);
+    const a = await new TestClient(b.boardId, b.editKey, undefined, BASE).open();
+    await a.ready();
+    await sleep(ttl / 2);
+    a.send({ t: "extend" });
+    const ext = await a.waitFor(() => a.inbox.find((m) => m.t === "expiry") as { expiresAt: number } | undefined, 5000, "expiry");
+    expect(ext.expiresAt).toBeGreaterThan(b.expiresAt + ttl / 3);
+
+    await sleep(b.expiresAt - Date.now() + 2000); // past the original expiry
+    expect(a.closeInfo).toBeNull();
+    a.commit([{ k: "add", obj: rect("ext00002", 5) }]);
+    await a.settled();
+    const late = await new TestClient(b.boardId, b.viewKey, undefined, BASE).open();
+    expect((await late.ready()).t).toBe("welcome");
+    expect(late.store.view.size).toBe(2);
+    const info = await fetch(`${BASE}/api/boards/${b.boardId}/info`, { headers: { Authorization: `Bearer ${b.viewKey}` } });
+    expect(info.status).toBe(200);
+    const snap = await fetch(`${BASE}/api/boards/${b.boardId}`, { headers: { Authorization: `Bearer ${b.viewKey}` } });
+    expect(snap.status).toBe(200);
+
+    await a.waitFor(() => a.closeInfo, ext.expiresAt - Date.now() + 8000, "close at the new expiry");
+    expect(a.closeInfo!.code).toBe(CLOSE.expired);
+    expect(Date.now()).toBeGreaterThanOrEqual(ext.expiresAt);
+    expect((await fetch(`${BASE}/api/boards/${b.boardId}/info`, { headers: { Authorization: `Bearer ${b.viewKey}` } })).status).toBe(410);
+    late.close();
+  }, 90_000);
 });

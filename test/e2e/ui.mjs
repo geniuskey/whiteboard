@@ -55,6 +55,17 @@ async function join(page, url, nickname) {
   await waitSaved(page);
 }
 
+// A real board on the short-TTL dev server (SHARE_TTL_SECONDS=25), created now so it has
+// expired by the last step. Skipped where that server is not running (e.g. against preview).
+const SHORT = process.env.SHORT_BASE_URL ?? "http://127.0.0.1:8792";
+const shortBoard = await fetch(`${SHORT}/api/boards`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json", Origin: new URL(SHORT).origin },
+  body: JSON.stringify({ title: "곧 만료", turnstileToken: "XXXX.DUMMY.TOKEN.XXXX" }),
+})
+  .then((r) => (r.ok ? r.json() : null))
+  .catch(() => null);
+
 // ---------------------------------------------------------------------------
 console.log("Home and board creation");
 const page = await desktop.newPage();
@@ -66,7 +77,7 @@ page.on("request", (r) => {
 await step("home shows the create form without calling the collaboration server", async () => {
   await page.goto(BASE + "/");
   await page.getByRole("heading", { name: "새 보드 만들기" }).waitFor();
-  await page.getByText("보드는 만든 뒤 7일 동안 열 수 있고").waitFor();
+  await page.getByText("보드는 7일 뒤 만료되고").waitFor();
   await page.waitForTimeout(500);
   assert.deepEqual(homeCalls, []);
 });
@@ -224,6 +235,24 @@ await step("renaming updates everyone's participant list", async () => {
   assert.deepEqual(await peerNames(page), ["민준", "서연(발표)"]);
 });
 
+await step("extend: expiry chip → '7일 연장하기' moves the expiry to now + 7 days for everyone", async () => {
+  const before = await page.evaluate(() => window.__wb.sync.info.expiresAt);
+  await page.locator(".expiry-chip").click();
+  await page.getByText("누르면 지금부터 7일 뒤").waitFor();
+  const t0 = Date.now();
+  await page.getByRole("button", { name: "7일 연장하기" }).click();
+  await page.waitForFunction((x) => window.__wb.sync.info.expiresAt > x, before, { timeout: 5000 });
+  const after = await page.evaluate(() => window.__wb.sync.info.expiresAt);
+  assert.ok(after >= t0 + 7 * 86400000 - 2000 && after <= Date.now() + 7 * 86400000 + 2000, `${after - t0}`);
+  await page.getByText("만료를 ", { exact: false }).first().waitFor();
+  await b.waitForFunction((x) => window.__wb.sync.info.expiresAt === x, after, { timeout: 5000 });
+  await b.getByText("민준님이 만료를").waitFor();
+  // the menu offers it too
+  await b.getByRole("button", { name: "더 보기" }).click();
+  assert.ok(await b.getByRole("menuitem", { name: "만료 7일 연장" }).isVisible());
+  await b.keyboard.press("Escape");
+});
+
 console.log("Mobile (touch)");
 const m = await mobile.newPage();
 const cdp = await mobile.newCDPSession(m);
@@ -263,6 +292,10 @@ await step("view-only link: nickname screen says so; can look and export but can
   await waitSaved(v);
   assert.match(await v.locator(".badge").textContent(), /보기 전용/);
   assert.equal(await v.getByRole("button", { name: "펜", exact: true }).isHidden(), true);
+  await v.locator(".expiry-chip").tap();
+  await v.getByText("보기 전용 링크로는 연장할 수 없습니다.").waitFor();
+  assert.equal(await v.getByRole("button", { name: "7일 연장하기" }).count(), 0);
+  await v.locator(".board-title").tap();
   const n = await count(v);
   const vcdp = await mobile.newCDPSession(v);
   await vcdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: 100, y: 300 }] });
@@ -346,7 +379,9 @@ await step("a drawing left by the old personal-board version can seed a new boar
   );
   await p.reload();
   await p.getByText("이 브라우저에 남아 있는 그림").waitFor();
-  await p.getByRole("button", { name: "이 그림으로 새 보드 만들기" }).click();
+  const useB = p.getByRole("button", { name: "이 그림으로 새 보드 만들기" });
+  await useB.scrollIntoViewIfNeeded(); // below the fold, inside the home page's own scroll container
+  await useB.click();
   await p.getByText("시작 내용: 이전에 이 브라우저에 그린 그림 (1개 객체)").waitFor();
   await ctx.close();
 });
@@ -372,15 +407,17 @@ await step("wrong key: refused on the nickname screen, before joining", async ()
   await p.getByRole("heading", { name: "링크를 열 수 없습니다" }).waitFor();
   await p.close();
 });
-await step("expired link shows a notice and a new-board button", async () => {
-  const p = await other.newPage();
-  const expired = "1" + (Date.now() - 1000).toString(36).padStart(8, "0") + "A".repeat(22);
-  await p.goto(`${BASE}/s/#${expired}.${"k".repeat(32)}`);
-  await p.getByRole("heading", { name: "만료된 보드" }).waitFor();
-  await p.getByText("7일 동안 열 수 있고").waitFor();
-  assert.ok(await p.getByRole("link", { name: "새 보드 만들기" }).isVisible());
-  await p.close();
-});
+if (shortBoard) {
+  await step("expired board link shows a notice and a new-board button", async () => {
+    await new Promise((r) => setTimeout(r, Math.max(0, shortBoard.expiresAt - Date.now() + 2000)));
+    const p = await other.newPage();
+    await p.goto(`${SHORT}/s/#${shortBoard.boardId}.${shortBoard.editKey}`);
+    await p.getByRole("heading", { name: "만료된 보드" }).waitFor();
+    await p.getByText("만료된 보드는 서버에서 자동으로 정리됩니다.").waitFor();
+    assert.ok(await p.getByRole("link", { name: "새 보드 만들기" }).isVisible());
+    await p.close();
+  });
+} else console.log("  - expired board link: skipped (no short-TTL server at " + SHORT + ")");
 await step("no uncaught page errors", async () => {
   assert.deepEqual(pageErrors, []);
 });

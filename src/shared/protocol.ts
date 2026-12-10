@@ -29,7 +29,9 @@ export type ClientMsg =
   | { t: "draft"; id: string; color: string; width: number; pts: number[]; reset?: boolean }
   | { t: "draftEnd"; id: string }
   | { t: "cur"; x: number; y: number }
-  | { t: "name"; name: string };
+  | { t: "name"; name: string }
+  /** Editors only: move the expiry to now + TTL (7 days). */
+  | { t: "extend" };
 
 // ---- server → client ----
 export interface WelcomeMsg {
@@ -67,6 +69,8 @@ export type ServerMsg =
   | { t: "draft"; cid: string; id: string; color: string; width: number; pts: number[]; reset?: boolean }
   | { t: "draftEnd"; cid: string; id: string }
   | { t: "mode"; level: Level; editable: boolean; reason?: string }
+  /** The board's expiry changed (someone extended it). `by` is their cid. */
+  | { t: "expiry"; expiresAt: number; by: string }
   | { t: "err"; code: string; msg?: string };
 
 export type NackCode = "forbidden" | "invalid" | "too_large" | "limit" | "rate" | "expired";
@@ -83,10 +87,13 @@ export const CLOSE = {
 } as const;
 
 // ---- link / board id format ----
-// boardId = "1" + expiresAt(ms, base36, 8 chars) + 22 random base64url chars
+// boardId = "1" + first expiresAt(ms, base36, 8 chars) + 22 random base64url chars.
+// Boards can be extended, so the time in the id is only the original expiry: the
+// board object's stored expiry is what counts. Never reject a link by the id's time.
 export const BOARD_ID_RE = /^1[0-9a-z]{8}[A-Za-z0-9_-]{22}$/;
 export const KEY_RE = /^[A-Za-z0-9_-]{32}$/;
 
+/** The expiry the board was created with (it may have been extended since). */
 export function boardExpiry(boardId: string): number | null {
   if (!BOARD_ID_RE.test(boardId)) return null;
   const n = parseInt(boardId.slice(1, 9), 36);
