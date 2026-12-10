@@ -1,7 +1,21 @@
 # 화이트보드 — whiteboard.euiyun.com
 
-회원가입 없이 바로 그리고, 필요할 때 링크로 다른 사람과 같은 보드를 실시간 편집하는 공개 웹앱.
-공유 보드는 생성 후 7일간 열 수 있다. 프런트엔드·협업 서버·공유 보드 저장소 모두 Cloudflare(Workers Paid) 위에서 동작한다.
+회원가입 없이 홈에서 보드를 만들면 고유 링크가 생기고, 그 링크를 받은 사람만 닉네임을 정하고 들어와 같은 보드를 실시간(WebSocket)으로 함께 편집하는 공개 웹앱.
+첫 대상은 **학교 조별 과제**(조원 3~6명이 보드 하나를 함께 쓰는 경우)다. 보드는 생성 후 7일간 열 수 있다.
+프런트엔드·협업 서버·보드 저장소 모두 Cloudflare(Workers Paid) 위에서 동작한다.
+
+### 사용 흐름
+
+1. **홈(`/`)** — 보드 이름(선택)과 내 닉네임을 입력하고 "보드 만들기". Turnstile 확인 후 보드가 만들어지고 바로 보드로 이동하며 초대 링크 창이 열린다.
+   JSON 백업 파일로 시작할 수도 있다. 이 브라우저에서 만들거나 들어간 보드는 "최근 보드"에 남는다(IndexedDB, 만료된 보드는 자동으로 빠짐).
+2. **초대** — 상단 "초대" 버튼에서 초대 링크(편집)를 복사하거나 휴대폰 공유 시트로 보낸다. 보기 전용 링크(발표·선생님용)는 접힌 항목에 있다.
+3. **입장(`/s/#<boardId>.<key>`)** — 링크를 연 사람은 보드 이름·현재 참여 인원·만료 시각을 보고 **닉네임을 입력해야** 들어간다.
+   잘못되거나 만료된 링크는 이 화면에서 바로 안내한다(`GET /api/boards/:id/info`). 같은 탭에서 새로고침하면 닉네임 화면을 건너뛴다(sessionStorage).
+   마지막 닉네임은 다음 입력의 기본값으로 쓴다(localStorage).
+4. **함께 편집** — 상단에 보드 이름, 만료(휴대폰에서는 D-n), 참가자(누르면 닉네임 목록), 저장 상태. 원격 커서에 닉네임이 표시된다. 닉네임은 "더 보기 → 닉네임 바꾸기"로 바꾼다.
+
+이전 버전(홈 = 이 브라우저에만 저장되는 개인 보드)에서 그린 그림이 브라우저에 남아 있으면 홈에 "이 브라우저에 남아 있는 그림"이 뜨고,
+새 보드의 시작 내용으로 쓰거나 JSON으로 내보내거나 지울 수 있다. 이전 버전에서 만든 공유 보드는 "최근 보드"로 옮겨진다.
 
 - 운영: https://whiteboard.euiyun.com (Worker `whiteboard`)
 - 미리보기: https://whiteboard-preview.geniuskey.workers.dev (Worker `whiteboard-preview`, 저장소 분리)
@@ -13,9 +27,9 @@
 ```
 브라우저 ──(정적 자산: Worker 실행 없음)──► Workers Static Assets  (/, /s/, /assets/*)
    │
-   ├─ 개인 보드: IndexedDB (서버 호출 없음)
+   ├─ 최근 보드·닉네임: IndexedDB / localStorage (서버 호출 없음)
    │
-   └─ 공유 시 ─► Worker  /api/*, /ws/*  (assets.run_worker_first)
+   └─ 보드 만들기·입장 ─► Worker  /api/*, /ws/*  (assets.run_worker_first)
                    ├─ BudgetDO  "global" 1개 : 월간 예산·단계 제한·집계 (SQLite)
                    └─ BoardDO   보드당 1개  : 실시간 전파 + 저장 (SQLite, WebSocket Hibernation)
 ```
@@ -23,9 +37,10 @@
 | 경로 | 처리 |
 |---|---|
 | `/`, `/s/`, `/assets/*`, `robots.txt`, `sitemap.xml` | 정적 자산. Worker 요청이 발생하지 않음 |
-| `POST /api/boards` | 공유 보드 생성 (Origin 확인 → IP 속도 제한 → 문서 검증 → **Turnstile 서버 검증** → 예산 승인 → BoardDO 초기화) |
+| `POST /api/boards` | 보드 생성 `{ title?, doc?, turnstileToken }` (Origin 확인 → IP 속도 제한 → 문서 검증 → **Turnstile 서버 검증** → 예산 승인 → BoardDO 초기화). 제목은 한 줄 텍스트 40자, 없으면 빈 문자열(화면에 "제목 없는 보드") |
+| `GET /api/boards/:id/info` | 닉네임 화면용: 제목·역할(edit/view)·만료·현재 접속 인원 (Bearer 키). 보드 내용은 주지 않음. 예산 승인 없음(뒤따르는 접속이 승인됨), 협업 `off`일 때만 거부 |
 | `GET /api/boards/:id` | 저장된 스냅샷 읽기 (Authorization: Bearer 키). 참여가 막혔을 때 읽기 전용 표시용 |
-| `GET /api/status` | 공유 생성/참여 가능 여부 (공유 대화상자를 열 때만 호출) |
+| `GET /api/status` | 생성/참여 가능 여부 (현재 화면에서는 호출하지 않음. 생성 실패 시 응답 메시지로 안내) |
 | `GET /ws/:id` | WebSocket. 키는 서브프로토콜 `k.<key>`로 전달 |
 | `/api/admin/*` | 운영자 API (Bearer `ADMIN_TOKEN`) |
 
@@ -41,7 +56,11 @@
 | `src/client/editor.ts` | 캔버스 편집기 (펜·지우개·선택/이동/삭제·선·사각형·원·텍스트·색·굵기·확대/축소·이동, 마우스·터치·핀치) |
 | `src/client/store.ts` | confirmed + pending 상태, 본인 변경만 실행 취소 |
 | `src/client/sync.ts` | WebSocket 클라이언트: 재연결(지수 백오프+지터), 재전송, 상태 표시 |
-| `src/client/main.ts` | 화면: 개인/공유 보드, 공유 대화상자, 내보내기, 배너 |
+| `src/client/main.ts` | 라우팅: `/` → 홈, `/s/` → 보드 |
+| `src/client/home.ts` | 홈: 보드 만들기(제목·닉네임·Turnstile·JSON 시작), 최근 보드, 이전 개인 보드 안내 |
+| `src/client/boardPage.ts` | 보드: 닉네임 화면, 실시간 보드, 참가자 목록, 초대 대화상자, 닉네임 변경, 내보내기, 배너 |
+| `src/client/shell.ts` | 보드 화면 틀: 상단 바, 도구 모음, 확대 바, 메뉴·팝오버 |
+| `src/client/recent.ts` | 최근 보드(IndexedDB), 닉네임(localStorage), 탭별 입장 기록(sessionStorage) |
 
 ### 편집 라이브러리를 쓰지 않은 이유
 
@@ -53,7 +72,9 @@ tldraw는 운영 배포에 라이선스 키가 필요하고, Excalidraw(MIT)는 
 
 ## 2. 동기화와 저장 규칙
 
-- **문서 형식**: `{ format: "whiteboard", version: 1, objects: [...] }`. 개인 보드·공유 보드·JSON 백업이 같은 형식.
+- **문서 형식**: `{ format: "whiteboard", version: 1, objects: [...] }`. 보드 생성 시 시작 내용과 JSON 백업이 같은 형식.
+- **보드 메타**: BoardDO `meta.board = { boardId, title, createdAt, expiresAt }`. 제목은 생성 시 정해지고 `welcome`·스냅샷·info에 실린다(제목 도입 전 보드는 `title` 없음 → 빈 문자열).
+- **닉네임**: `hello.name`/`name` 메시지. 서버가 제어 문자 제거·공백 정리·24자 자르기를 하고 빈 값이면 "익명". 닉네임 중복은 허용한다(계정 개념 없음).
   객체는 `stroke | line | rect | ellipse | text`, 모두 안정적인 `id`와 `z`를 가진다. 검증은 키 집합까지 엄격하게 한다.
 - **작업(op)** = `{ opId, changes: [add | upd | del] }`. 사용자 동작 하나가 op 하나.
 - 서버(BoardDO)가 op마다 보드 내 순번 `seq`를 부여하고 **한 트랜잭션으로 SQLite에 기록한 뒤** ack/전파한다
@@ -88,7 +109,7 @@ tldraw는 운영 배포에 라이선스 키가 필요하고, Excalidraw(MIT)는 
   - Worker의 invocation log를 끔(`observability.logs.invocation_logs=false`). 코드도 키·보드 내용을 로그에 남기지 않는다.
 - 만료 확인: Worker(보드 ID의 만료 시각, DO 깨우기 전), DO 접속 시, 연결 후 모든 메시지마다. 알람 실행 여부와 무관하게 만료 후 접근이 차단된다.
 - 만료 알람: 열린 연결을 `4410`으로 닫고 사용량을 마지막으로 보고한 뒤 `deleteAll()`. 테이블은 `init()`에서만 만들므로 정리된 객체는 다시 깨어나도 비어 있다. 반복 실행해도 안전하다.
-- 고객 안내 문구: **"공유 보드는 생성 7일 후 열 수 없으며 서버에서 자동 정리됩니다."**
+- 고객 안내 문구: **"보드는 만든 뒤 7일 동안 열 수 있고, 그 뒤 서버에서 자동으로 정리됩니다."**
   SQLite 시점 복구(PITR, 최대 30일) 사본까지 7일 안에 완전히 지워진다고는 약속하지 않는다.
 - `/s/`는 `noindex, nofollow`, `Referrer-Policy: no-referrer` (메타 태그 + `_headers`).
 - **`LINK_SECRET`을 바꾸면 기존 공유 링크가 모두 무효가 된다.**
@@ -117,10 +138,10 @@ tldraw는 운영 배포에 라이선스 키가 필요하고, Excalidraw(MIT)는 
 
 - 생성과 접속은 BudgetDO 한 곳에서 승인하므로 동시 요청이 몰려도 설정 용량을 넘겨 승인하지 않는다(통합 테스트로 확인).
 - 이미 접속한 사람이 네트워크 문제로 재접속할 때는 서버가 발급한 3시간짜리 재접속 티켓으로 "신규 접속 중지" 단계에서도 돌아올 수 있다.
-- 추정 DO 요청 = 생성 3 + 접속 2 + 스냅샷 2 + 상태 조회 1 + 보드 사용량 보고 2 + 수신 WebSocket 메시지 ÷ 20. ping은 런타임 auto-response로 처리하고 연결 시간으로 추정한다.
+- 추정 DO 요청 = 생성 3 + 접속 3(닉네임 화면의 info 조회 포함) + 재접속 2 + 스냅샷 2 + 상태 조회 1 + 보드 사용량 보고 2 + 수신 WebSocket 메시지 ÷ 20. ping은 런타임 auto-response로 처리하고 연결 시간으로 추정한다.
 - 보드 DO는 메시지 수를 WebSocket attachment에 모았다가 **활동 중 최대 1분에 한 번** BudgetDO에 보고한다(메시지마다 원격 요청·SQLite 쓰기 없음).
   그래서 운영자가 `off`로 바꾸면 열린 보드에는 다음 보고 시점(최대 약 1분)에 반영된다.
-- 개인 보드 그리기·IndexedDB 저장·PNG/JSON 내보내기는 서버를 쓰지 않으므로 한도와 무관하게 항상 동작한다.
+- 홈 화면 표시와 PNG/JSON 내보내기는 서버를 쓰지 않는다. 홈에서는 Turnstile 위젯만 미리 띄워 둔다(Worker 요청 없음).
 
 ### 계정 사용량 (출시 전 확인, 2026-12-01 ~ 12-10, 계정 전체)
 
@@ -142,7 +163,7 @@ tldraw는 운영 배포에 라이선스 키가 필요하고, Excalidraw(MIT)는 
 
 ### 익명 서비스 보호
 
-- 공유 생성에만 Turnstile(위젯 `whiteboard`, managed 모드, 도메인 `whiteboard.euiyun.com`, `whiteboard-preview.geniuskey.workers.dev`) 서버 검증. 개인 보드에는 없음.
+- 보드 생성에만 Turnstile(위젯 `whiteboard`, managed 모드, action `share`, 도메인 `whiteboard.euiyun.com`, `whiteboard-preview.geniuskey.workers.dev`) 서버 검증. 입장에는 없음(링크 키가 권한).
 - 생성·접속에 IP 속도 제한(학교·회사 공용 IP를 고려해 넉넉하게). 연결 후 메시지는 앱에서 크기·빈도 검증.
 - `Origin` 확인(교차 사이트 WebSocket 차단), CSP, `X-Content-Type-Options`, `frame-ancestors 'none'`.
 - 브라우저 재연결: 1초→30초 지수 백오프 + 지터. 만료(4410)·권한(4403)·한도(4429)는 자동 재시도하지 않는다.
@@ -154,9 +175,9 @@ tldraw는 운영 배포에 라이선스 키가 필요하고, Excalidraw(MIT)는 
 | 테스트 | 위치 | 로컬(wrangler dev) | 미리보기(Cloudflare) | 운영 |
 |---|---|---|---|---|
 | 단위·수렴 (19) | `test/*.test.ts` | ✅ | — | — |
-| 통합: 생성·권한·실시간·수렴·재접속 중복 제거·증분 따라잡기·크기/빈도 제한·단계별 제한·동시 생성 상한·admin (14) | `test/integration/collab.test.ts` | ✅ | ✅ (배포 직후 1회는 엣지 전파 중 오류, 재실행 통과) | — |
+| 통합: 생성(제목 정리·40자)·info(제목/역할/인원, 키 검사, 내용 미포함)·닉네임 정리·권한·실시간·수렴·재접속 중복 제거·증분 따라잡기·크기/빈도 제한·단계별 제한·동시 생성 상한·admin (17) | `test/integration/collab.test.ts` | ✅ 2026-12-11 | 이전 버전(14개)만 ✅ | — |
 | 만료: 단축 TTL에서 열린 연결 종료·재접속 차단·스냅샷 410·저장소 정리, 보드 정원 | `test/integration/expiry.test.ts` | ✅ (TTL 25초) | ✅ (임시 Worker, TTL 30초, 테스트 후 삭제) | — |
-| 브라우저 E2E 17단계: 마우스·터치(iPhone 13 에뮬레이션) 편집, 핀치, IndexedDB 복원, PNG/JSON 내보내기·가져오기, 개인 보드 중 API 호출 없음, 공유 생성, 서로 다른 브라우저 실시간 편집, 커서, 보기 전용, 전원 퇴장 후 복원, 만료 링크 화면 | `test/e2e/ui.mjs` | ✅ 17/17 | ✅ 17/17 (Turnstile 테스트 키로 배포한 상태에서) | — |
+| 브라우저 E2E 24단계: 홈에서 API 호출 없음, 닉네임 필수, 제목 있는 보드 생성 → 초대 링크, 도구(펜·도형·텍스트·색·굵기·선택·지우개·실행 취소·확대/이동), 새로고침 시 닉네임 화면 생략, 다른 브라우저의 닉네임 입장, 실시간 편집, 참가자 닉네임 목록·커서, 닉네임 변경 전파, 휴대폰 입장·터치·핀치·상단 바 배치, 보기 전용 링크, PNG/JSON 내보내기, 최근 보드(만든/참여), JSON으로 새 보드 시작, 이전 개인 보드 안내, 전원 퇴장 후 복원, 잘못된 키·형식·만료 링크 | `test/e2e/ui.mjs` | ✅ 24/24 (2026-12-11) | 이전 버전(17단계)만 ✅ | — |
 | 운영 스모크: 정적 자산, `/api/status`, robots/sitemap, `/s/` noindex·no-referrer, 가짜 Turnstile 토큰 거부, WebSocket 거부 코드(잘못된 키 4403, 외부 Origin 4403, 만료 4410), admin 401 | 수동 curl/node | — | — | ✅ |
 
 ### 부하 측정 (미리보기, 2026-12-11 KST, 한국에서 접속, 엣지 HKG)
@@ -182,8 +203,8 @@ tldraw는 운영 배포에 라이선스 키가 필요하고, Excalidraw(MIT)는 
 
 ### 운영에서 아직 검증이 필요한 항목
 
-1. **실제 브라우저에서 공유 생성 1회** — 운영 Turnstile은 자동화 브라우저에 체크박스 확인을 요구해 자동 테스트로 통과시키지 않았다. 위젯 렌더링(한국어)과 서버 측 검증(가짜 토큰 거부)은 확인했다.
-   사람이 `https://whiteboard.euiyun.com`에서 공유 → 확인 → 링크 생성 → 다른 기기에서 열기를 한 번 해 보면 된다. 이후 `pnpm smoke:prod`(HEADED=1)도 참고용으로 있다.
+1. **실제 브라우저에서 보드 만들기 1회** — 운영 Turnstile은 자동화 브라우저에 체크박스 확인을 요구해 자동 테스트로 통과시키지 않았다.
+   사람이 `https://whiteboard.euiyun.com`에서 보드 만들기 → 초대 링크 → 다른 기기에서 닉네임 입력 후 입장을 한 번 해 보면 된다. `HEADED=1 pnpm smoke:prod`도 같은 흐름이다(운영에 보드 1개를 만든다).
 2. **실제 휴대폰(iOS Safari, Android Chrome)** 터치·핀치·가상 키보드 텍스트 입력. E2E는 Chromium 모바일 에뮬레이션으로만 확인했다.
 3. **4인 30분 연속 세션**과 **실제 28명 수업**의 지연·재접속(측정은 3분/2분).
 4. **앱 집계와 Cloudflare 청구 비교** — 1~2주 운영 후 `GET /api/admin/usage`의 `estDoRequests`와 대시보드 DO 요청 수를 비교해 계수를 조정.
@@ -289,12 +310,12 @@ curl -s -X POST -H "Authorization: Bearer $ADMIN" -H "Content-Type: application/
 
 | mode | 효과 |
 |---|---|
-| `no-create` | 새 공유 보드 생성 중지 |
+| `no-create` | 새 보드 생성 중지 |
 | `no-join` | + 새 협업 접속 중지 (최근 참가자 재접속은 허용) |
 | `read-only` | + 열린 세션의 새 편집 중지 (보기·커서 없음·내보내기 가능) |
 | `off` | 협업 연결 종료, 스냅샷 읽기도 중지 |
 
 - 새 생성·접속에는 즉시 반영되고, 이미 열린 보드에는 다음 사용량 보고 때(활동 중 최대 약 1분) 반영된다.
 - 대안: `wrangler.jsonc`의 `vars.COLLAB_MODE`를 바꾸고 `pnpm deploy` (배포 변수는 운영자 설정보다 엄격한 쪽만 적용된다).
-- 개인 보드와 로컬 내보내기는 어떤 모드에서도 동작한다.
-- 화면 표시: 생성 중지 시 공유 대화상자에 안내, 참여 중지 시 저장된 내용을 읽기 전용으로 표시, 편집 중지·연결 종료 시 이유와 저장 상태(저장 안 된 변경 수)를 배너로 보여 주고 "개인 보드로 복사"·"JSON 내보내기"를 제공한다.
+- 홈 화면과 열린 보드의 PNG/JSON 내보내기는 어떤 모드에서도 동작한다.
+- 화면 표시: 생성 중지 시 홈의 만들기 버튼 아래에 서버 메시지, 참여 중지 시 저장된 내용을 읽기 전용으로 표시, 편집 중지·연결 종료 시 이유와 저장 상태(저장 안 된 변경 수)를 배너로 보여 주고 "PNG 내보내기"·"JSON 내보내기"를 제공한다.

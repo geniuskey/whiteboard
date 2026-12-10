@@ -17,6 +17,14 @@ export function h<K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Attrs = 
   return el;
 }
 
+/** Replace the page's top-level view (the initial #app placeholder or the previous view). */
+export function mount(el: HTMLElement) {
+  const cur = document.querySelector("[data-view]") ?? document.getElementById("app");
+  el.dataset.view = "";
+  if (cur) cur.replaceWith(el);
+  else document.body.prepend(el);
+}
+
 export function icon(node: IconNode, size = 20): SVGElement {
   return createElement(node, { width: size, height: size, "stroke-width": 1.9, "aria-hidden": "true" });
 }
@@ -47,12 +55,12 @@ export function formatLocal(ms: number): string {
   }).format(new Date(ms));
 }
 
-/** Exact local time without year/zone (the board is at most 7 days away), e.g. "12월 18일 (금) 오전 1:55". */
-export function formatShort(ms: number, compact = false): string {
+/** Exact local time without year/zone (a board is at most 7 days away), e.g. "12월 18일 (금) 오전 1:55". */
+export function formatShort(ms: number): string {
   const d = new Date(ms);
   const wd = new Intl.DateTimeFormat("ko-KR", { weekday: "short" }).format(d);
   const t = new Intl.DateTimeFormat("ko-KR", { hour: "numeric", minute: "2-digit" }).format(d);
-  return compact ? `${d.getMonth() + 1}/${d.getDate()}(${wd}) ${t}` : `${d.getMonth() + 1}월 ${d.getDate()}일 (${wd}) ${t}`;
+  return `${d.getMonth() + 1}월 ${d.getDate()}일 (${wd}) ${t}`;
 }
 
 export function formatRemaining(ms: number): string {
@@ -93,8 +101,4 @@ export function dialog(title: string, ...body: Child[]): HTMLDialogElement {
     if (e.target === d) d.close();
   });
   return d;
-}
-
-export function confirmBox(message: string): boolean {
-  return window.confirm(message);
 }

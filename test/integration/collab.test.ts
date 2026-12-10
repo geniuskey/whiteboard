@@ -19,6 +19,56 @@ describe("share creation", () => {
     expect(body.expiresAt - body.createdAt).toBe(7 * 24 * 3600 * 1000);
   });
 
+  it("creates an empty titled board; the title is cleaned and capped", async () => {
+    const { status, body } = await createBoard(null, BASE, undefined, "  3조\n과학   탐구\u0007 발표  ");
+    expect(status).toBe(201);
+    expect(body.title).toBe("3조 과학 탐구 발표");
+    const long = await createBoard(null, BASE, undefined, "가".repeat(100));
+    expect(long.body.title).toBe("가".repeat(40));
+    const untitled = await createBoard(null);
+    expect(untitled.body.title).toBe("");
+
+    const c = track(await new TestClient(body.boardId, body.editKey).open());
+    await c.ready();
+    expect(c.welcome!.title).toBe("3조 과학 탐구 발표");
+    expect(c.store.view.size).toBe(0);
+    const snap = (await (await fetch(`${BASE}/api/boards/${body.boardId}`, { headers: { Authorization: `Bearer ${body.viewKey}` } })).json()) as { title: string };
+    expect(snap.title).toBe("3조 과학 탐구 발표");
+    c.close();
+  });
+
+  it("board info (nickname screen): title, role and head count; key required; no content", async () => {
+    const b = (await createBoard([rect("info0001")], BASE, undefined, "발표 준비")).body;
+    const info = async (key: string) => {
+      const r = await fetch(`${BASE}/api/boards/${b.boardId}/info`, { headers: { Authorization: `Bearer ${key}` } });
+      return { status: r.status, body: (await r.json()) as any };
+    };
+    let r = await info(b.editKey);
+    expect(r.status).toBe(200);
+    expect(r.body).toEqual({ title: "발표 준비", role: "edit", createdAt: b.createdAt, expiresAt: b.expiresAt, online: 0 });
+    const c = track(await new TestClient(b.boardId, b.editKey).open());
+    await c.ready();
+    r = await info(b.viewKey);
+    expect(r.body.role).toBe("view");
+    expect(r.body.online).toBe(1);
+    expect(JSON.stringify(r.body)).not.toContain("info0001");
+    expect((await info("A".repeat(32))).status).toBe(403);
+    expect((await info("short")).status).toBe(403);
+    const missing = "1" + b.boardId.slice(1, 9) + "Z".repeat(22);
+    const r404 = await fetch(`${BASE}/api/boards/${missing}/info`, { headers: { Authorization: `Bearer ${b.editKey}` } });
+    expect(r404.status).toBe(403); // a key for another board never matches
+    c.close();
+  });
+
+  it("nicknames are plain one-line text, capped at 24 characters", async () => {
+    const b = (await createBoard(null)).body;
+    const c = track(await new TestClient(b.boardId, b.editKey).open({ hello: false }));
+    c.send({ t: "hello", cid: c.cid, name: "  김\n민준<b>" + "가".repeat(30), lastSeq: -1 });
+    await c.ready();
+    expect(c.welcome!.you.name).toBe("김 민준<b>" + "가".repeat(17));
+    c.close();
+  });
+
   it("rejects cross-origin creation and invalid documents", async () => {
     const r1 = await fetch(`${BASE}/api/boards`, {
       method: "POST",

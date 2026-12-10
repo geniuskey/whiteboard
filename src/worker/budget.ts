@@ -158,7 +158,8 @@ export class BudgetDO extends DurableObject<Env> {
         break;
       case "join":
         ok = level < 2;
-        if (ok) { u.joins++; u.estDoRequests += 2; } else { u.joinRejects++; u.estDoRequests += 1; }
+        // +1 DO request and +1 Worker request for the board info lookup on the nickname screen
+        if (ok) { u.joins++; u.estDoRequests += 3; u.estWorkerRequests += 1; } else { u.joinRejects++; u.estDoRequests += 1; }
         break;
       case "rejoin":
         ok = level < 4;

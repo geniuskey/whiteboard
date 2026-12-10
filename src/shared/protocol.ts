@@ -36,6 +36,7 @@ export interface WelcomeMsg {
   t: "welcome";
   role: Role;
   boardId: string;
+  title: string;
   createdAt: number;
   expiresAt: number;
   level: Level;
@@ -109,12 +110,31 @@ export function shareUrl(origin: string, boardId: string, key: string): string {
   return `${origin}/s/#${boardId}.${key}`;
 }
 
+export interface CreateBoardRequest {
+  /** Board name, e.g. "3조 과학 탐구". Empty → untitled. */
+  title?: string;
+  /** Optional starting content (a JSON backup). */
+  doc?: unknown;
+  turnstileToken: string;
+}
+
 export interface CreateBoardResponse {
   boardId: string;
   editKey: string;
   viewKey: string;
+  title: string;
   createdAt: number;
   expiresAt: number;
+}
+
+/** GET /api/boards/:id/info — shown on the nickname screen before joining. */
+export interface BoardInfoResponse {
+  title: string;
+  role: Role;
+  createdAt: number;
+  expiresAt: number;
+  /** Participants connected right now. */
+  online: number;
 }
 
 export interface StatusResponse {
@@ -128,4 +148,13 @@ export const MSG_LIMITS = {
   maxMessageBytes: 256 * 1024,
   maxDraftPts: 400,
   maxNameLen: 24,
+  maxTitleLen: 40,
 } as const;
+
+/** Plain one-line text (nickname, board title): no control characters, trimmed, length-capped. */
+export function cleanText(v: unknown, max: number): string {
+  if (typeof v !== "string") return "";
+  return [...v.replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim()].slice(0, max).join("").trim();
+}
+
+export const UNTITLED = "제목 없는 보드";

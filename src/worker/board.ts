@@ -3,6 +3,7 @@ import { applyChange, isId, validateOp, type BoardObject, type Op } from "../sha
 import {
   CLOSE,
   MSG_LIMITS,
+  cleanText,
   PROTOCOL,
   type ClientMsg,
   type Level,
@@ -59,12 +60,15 @@ interface Attachment {
 
 interface Meta {
   boardId: string;
+  /** Absent on boards created before titles existed. */
+  title?: string;
   createdAt: number;
   expiresAt: number;
 }
 
 export interface InitArgs {
   boardId: string;
+  title: string;
   createdAt: number;
   expiresAt: number;
   objects: BoardObject[];
@@ -155,7 +159,7 @@ export class BoardDO extends DurableObject<Env> {
 
   async init(args: InitArgs): Promise<{ ok: boolean; error?: string }> {
     if (this.loadMeta()) return { ok: false, error: "exists" };
-    const meta: Meta = { boardId: args.boardId, createdAt: args.createdAt, expiresAt: args.expiresAt };
+    const meta: Meta = { boardId: args.boardId, title: args.title, createdAt: args.createdAt, expiresAt: args.expiresAt };
     this.ctx.storage.transactionSync(() => {
       this.createSchema();
       this.putMeta("board", meta);
@@ -173,7 +177,8 @@ export class BoardDO extends DurableObject<Env> {
   }
 
   async snapshot(): Promise<
-    { ok: true; objects: BoardObject[]; seq: number; createdAt: number; expiresAt: number } | { ok: false; error: "expired" | "not_found" }
+    | { ok: true; title: string; objects: BoardObject[]; seq: number; createdAt: number; expiresAt: number }
+    | { ok: false; error: "expired" | "not_found" }
   > {
     const m = this.loadMeta();
     if (!m) return { ok: false, error: "not_found" };
@@ -182,7 +187,20 @@ export class BoardDO extends DurableObject<Env> {
       return { ok: false, error: "expired" };
     }
     this.loadState();
-    return { ok: true, objects: [...this.objects!.values()], seq: this.seq, createdAt: m.createdAt, expiresAt: m.expiresAt };
+    return { ok: true, title: m.title ?? "", objects: [...this.objects!.values()], seq: this.seq, createdAt: m.createdAt, expiresAt: m.expiresAt };
+  }
+
+  /** Title and head count for the nickname screen. Reads no board content. */
+  async info(): Promise<
+    { ok: true; title: string; createdAt: number; expiresAt: number; online: number } | { ok: false; error: "expired" | "not_found" }
+  > {
+    const m = this.loadMeta();
+    if (!m) return { ok: false, error: "not_found" };
+    if (this.expired()) {
+      await this.ensureAlarm(Date.now());
+      return { ok: false, error: "expired" };
+    }
+    return { ok: true, title: m.title ?? "", createdAt: m.createdAt, expiresAt: m.expiresAt, online: this.peers().length };
   }
 
   /** Operator/test view: counts only, never content. */
@@ -392,6 +410,7 @@ export class BoardDO extends DurableObject<Env> {
       t: "welcome",
       role: att.role,
       boardId: meta.boardId,
+      title: meta.title ?? "",
       createdAt: meta.createdAt,
       expiresAt: meta.expiresAt,
       level: this.level,
@@ -706,8 +725,6 @@ function validDraft(m: Extract<ClientMsg, { t: "draft" }>): boolean {
   return m.pts.every(isFiniteNum);
 }
 function sanitizeName(v: unknown): string {
-  if (typeof v !== "string") return "익명";
   // plain text only; the client renders it with textContent
-  const s = v.replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, MSG_LIMITS.maxNameLen);
-  return s || "익명";
+  return cleanText(v, MSG_LIMITS.maxNameLen) || "익명";
 }

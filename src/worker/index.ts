@@ -4,9 +4,12 @@ import {
   CLOSE,
   KEY_PROTOCOL_PREFIX,
   KEY_RE,
+  MSG_LIMITS,
   PROTOCOL,
   boardExpiry,
+  cleanText,
   encodeExpiry,
+  type BoardInfoResponse,
   type CreateBoardResponse,
   type Level,
   type StatusResponse,
@@ -19,7 +22,7 @@ export { BoardDO } from "./board";
 export { BudgetDO } from "./budget";
 
 // Only /api/* and /ws/* reach this Worker (assets.run_worker_first); every
-// other path — the app shell, JS, CSS, personal boards — is served as a static
+// other path — the home page, the board page shell, JS, CSS — is served as a static
 // asset without running the Worker.
 
 const MAX_CREATE_BODY = 3_000_000;
@@ -94,7 +97,7 @@ function statusBody(level: Level): StatusResponse {
       level >= 4
         ? "공동 편집이 일시 중지되었습니다."
         : level >= 1
-          ? "지금은 새 공유 보드를 만들 수 없습니다. 개인 보드는 계속 사용할 수 있습니다."
+          ? "지금은 새 보드를 만들 수 없습니다. 잠시 후 다시 시도하세요."
           : undefined,
   };
 }
@@ -124,7 +127,7 @@ async function createBoard(req: Request, env: Env): Promise<Response> {
   const len = Number(req.headers.get("Content-Length") ?? "0");
   if (len > MAX_CREATE_BODY) return err(413, "too_large", "보드가 너무 커서 공유할 수 없습니다.");
 
-  let body: { doc?: unknown; turnstileToken?: unknown };
+  let body: { title?: unknown; doc?: unknown; turnstileToken?: unknown };
   try {
     const text = await req.text();
     if (text.length > MAX_CREATE_BODY) return err(413, "too_large", "보드가 너무 커서 공유할 수 없습니다.");
@@ -132,8 +135,10 @@ async function createBoard(req: Request, env: Env): Promise<Response> {
   } catch {
     return err(400, "bad_json");
   }
-  const parsed = parseDocFile(body.doc);
+  // Starting content is optional (a new board is empty; a JSON backup can seed it).
+  const parsed = body.doc === undefined ? { objects: [], dropped: 0 } : parseDocFile(body.doc);
   if (!parsed || parsed.dropped > 0) return err(400, "invalid_doc", "보드 형식이 올바르지 않습니다.");
+  const title = cleanText(body.title, MSG_LIMITS.maxTitleLen);
   const s = settings(env);
   const bytes = parsed.objects.reduce((n, o) => n + JSON.stringify(o).length, 0);
   if (bytes > s.boardMaxBytes) return err(413, "too_large", "보드가 너무 커서 공유할 수 없습니다.");
@@ -142,19 +147,19 @@ async function createBoard(req: Request, env: Env): Promise<Response> {
 
   const admit = await budget(env).admit("create", bytes);
   statusCache = { at: Date.now(), level: admit.level };
-  if (!admit.ok) return err(503, "limit", statusBody(admit.level).message ?? "지금은 새 공유 보드를 만들 수 없습니다.");
+  if (!admit.ok) return err(503, "limit", statusBody(admit.level).message ?? "지금은 새 보드를 만들 수 없습니다.");
 
   const createdAt = Date.now();
   const expiresAt = createdAt + s.ttlMs;
   const boardId = "1" + encodeExpiry(expiresAt) + randomId(22);
   const stub = env.BOARD.get(env.BOARD.idFromName(boardId));
-  const r = await stub.init({ boardId, createdAt, expiresAt, objects: parsed.objects });
+  const r = await stub.init({ boardId, title, createdAt, expiresAt, objects: parsed.objects });
   if (!r.ok) return err(500, "init_failed");
   const [editKey, viewKey] = await Promise.all([
     linkKey(env.LINK_SECRET, "edit", boardId),
     linkKey(env.LINK_SECRET, "view", boardId),
   ]);
-  const res: CreateBoardResponse = { boardId, editKey, viewKey, createdAt, expiresAt };
+  const res: CreateBoardResponse = { boardId, editKey, viewKey, title, createdAt, expiresAt };
   return json(res, 201);
 }
 
@@ -171,6 +176,27 @@ async function readBoard(req: Request, env: Env, boardId: string): Promise<Respo
   const snap = await env.BOARD.get(env.BOARD.idFromName(boardId)).snapshot();
   if (!snap.ok) return err(snap.error === "expired" ? 410 : 404, snap.error);
   return json(snap);
+}
+
+/**
+ * Board title and head count for the nickname screen, so a bad or expired link
+ * fails before the student types a name. No board content. Not admitted by the
+ * budget (the join that follows is); refused only when collaboration is off.
+ */
+async function boardInfo(req: Request, env: Env, boardId: string): Promise<Response> {
+  const ip = clientIp(req);
+  if (await limited(env.CONNECT_RL, `conn:${ip}`)) return err(429, "rate");
+  const exp = boardExpiry(boardId);
+  if (exp === null) return err(404, "not_found");
+  if (Date.now() >= exp) return err(410, "expired");
+  const key = (req.headers.get("Authorization") ?? "").replace(/^Bearer\s+/i, "");
+  const role = KEY_RE.test(key) ? await roleForKey(env.LINK_SECRET, boardId, key) : null;
+  if (!role) return err(403, "forbidden");
+  if ((await currentLevel(env)) >= 4) return err(503, "limit", "공동 편집이 일시 중지되었습니다.");
+  const r = await env.BOARD.get(env.BOARD.idFromName(boardId)).info();
+  if (!r.ok) return err(r.error === "expired" ? 410 : 404, r.error);
+  const res: BoardInfoResponse = { title: r.title, role, createdAt: r.createdAt, expiresAt: r.expiresAt, online: r.online };
+  return json(res);
 }
 
 async function connect(req: Request, env: Env, boardId: string): Promise<Response> {
@@ -257,6 +283,11 @@ export default {
       if (m && req.method === "GET") {
         const id = m[1]!;
         return BOARD_ID_RE.test(id) ? await readBoard(req, env, id) : err(404, "not_found");
+      }
+      m = path.match(/^\/api\/boards\/([^/]+)\/info$/);
+      if (m && req.method === "GET") {
+        const id = m[1]!;
+        return BOARD_ID_RE.test(id) ? await boardInfo(req, env, id) : err(404, "not_found");
       }
       m = path.match(/^\/ws\/([^/]+)$/);
       if (m) {

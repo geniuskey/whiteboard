@@ -10,11 +10,11 @@ export function origin(base = BASE) {
   return new URL(base).origin;
 }
 
-export async function createBoard(objects: BoardObject[] = [], base = BASE, token = TURNSTILE_TOKEN) {
+export async function createBoard(objects: BoardObject[] | null = [], base = BASE, token = TURNSTILE_TOKEN, title?: string) {
   const res = await fetch(`${base}/api/boards`, {
     method: "POST",
     headers: { "Content-Type": "application/json", Origin: origin(base) },
-    body: JSON.stringify({ doc: { format: "whiteboard", version: 1, objects }, turnstileToken: token }),
+    body: JSON.stringify({ title, doc: objects ? { format: "whiteboard", version: 1, objects } : undefined, turnstileToken: token }),
   });
   return { status: res.status, body: (await res.json()) as CreateBoardResponse & { error?: string } };
 }
